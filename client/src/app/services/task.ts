@@ -1,6 +1,6 @@
 import { Injectable } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { Observable, map, tap } from 'rxjs';
+import { Observable, map, shareReplay, tap } from 'rxjs';
 import { environment } from '../../environments/environment';
 import {
   AssignTaskRequest,
@@ -77,14 +77,64 @@ export class TaskService {
   }
 
   getTaskViews(params?: TaskQueryParams): Observable<Task[]> {
-    return this.getTasks(params).pipe(
+    const cacheKey = JSON.stringify(params ?? {});
+    const cached = this.taskViewsCache.get(cacheKey);
+    if (cached) return cached;
+
+    const request$ = this.getTasks(params).pipe(
       map((items) => items.map((item) => this.mapListItemToTask(item))),
       tap((tasks) => {
         if (tasks.length) {
           this.cachedTaskViews = tasks;
         }
       }),
+      shareReplay({ bufferSize: 1, refCount: false })
     );
+
+    this.taskViewsCache.set(cacheKey, request$);
+    return request$;
+  }
+
+
+  getTaskViewsPage(params?: TaskQueryParams): Observable<TaskPage> {
+    // Không cache API phân trang ở đây để tránh giữ lại metadata cũ
+    // khi backend vừa đổi từ array sang object { items, totalItems, totalPages, ... }.
+    return this.http
+      .get<TaskListItem[] | ApiListResponse<TaskListItem> | PagedResult<TaskListItem>>(this.apiUrl, {
+        params: this.buildParams(params),
+      })
+      .pipe(
+        map((response) => {
+          const rawItems = this.unwrapList<TaskListItem>(response);
+          const items = rawItems.map((item) => this.mapListItemToTask(item));
+          const pageNumber = this.unwrapNumber(response, 'pageNumber', params?.pageNumber ?? 1);
+          const pageSize = this.unwrapNumber(response, 'pageSize', params?.pageSize ?? (items.length || 20));
+          const fallbackTotalItems = Math.max(items.length, ((pageNumber - 1) * pageSize) + items.length);
+          const totalItems = this.unwrapCount(response, fallbackTotalItems);
+          const totalPages = this.unwrapNumber(
+            response,
+            'totalPages',
+            Math.max(1, Math.ceil(totalItems / Math.max(pageSize, 1)))
+          );
+          const hasPreviousPage = this.unwrapBoolean(response, 'hasPreviousPage', pageNumber > 1);
+          const hasNextPage = this.unwrapBoolean(response, 'hasNextPage', pageNumber < totalPages);
+
+          if (items.length) {
+            this.cachedTaskViews = items;
+          }
+
+          return {
+            items,
+            pageNumber,
+            pageSize,
+            totalItems,
+            totalPages,
+            hasPreviousPage,
+            hasNextPage,
+            totalCount: totalItems,
+          };
+        })
+      );
   }
 
 
