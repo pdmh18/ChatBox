@@ -419,7 +419,7 @@ export class AiAlerts implements OnInit {
         : '';
     } else {
       this.suggestionsMessage = failed
-        ? 'Không thể gọi AI server để lấy gợi ý phân công. Kiểm tra AI server port 8000 và backend port 49261.'
+        ? 'Không thể gọi AI server để lấy gợi ý phân công. Kiểm tra AI server port 8000 và backend port 5000.'
         : 'AI chưa tìm được gợi ý phân công phù hợp.';
     }
 

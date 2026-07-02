@@ -69,7 +69,7 @@ export class Kanban implements OnInit {
         this.inProgress = [];
         this.review = [];
         this.done = [];
-        this.message = 'Chưa tải được dữ liệu Kanban. Kiểm tra backend có đang chạy ở port 49261 không.';
+        this.message = 'Chưa tải được dữ liệu Kanban. Kiểm tra backend có đang chạy ở port 5000 không.';
         this.cdr.detectChanges();
       },
     });

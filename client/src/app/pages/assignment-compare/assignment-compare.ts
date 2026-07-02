@@ -150,7 +150,7 @@ export class AssignmentCompare implements OnInit {
         this.users = [];
         this.tasks = [];
         this.hasLoadedInitialData = false;
-        this.message = 'Chưa tải được dữ liệu API. Kiểm tra backend port 49261 rồi mở lại trang So sánh AI.';
+        this.message = 'Chưa tải được dữ liệu API. Kiểm tra backend port 5000 rồi mở lại trang So sánh AI.';
         this.isLoading = false;
         this.recalculate();
         this.refreshUi();

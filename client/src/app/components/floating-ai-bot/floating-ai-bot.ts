@@ -105,7 +105,7 @@ export class FloatingAiBot {
     const lowerQuestion = this.normalizeText(question);
 
     if (!tasks.length) {
-      return 'Tôi chưa đọc được danh sách task từ backend. Bạn kiểm tra backend .NET có đang chạy ở port 49261 không nhé.';
+      return 'Tôi chưa đọc được danh sách task từ backend. Bạn kiểm tra backend .NET có đang chạy ở port 5000 không nhé.';
     }
 
     if (this.hasAny(lowerQuestion, ['tre', 'risk', 'rui ro', 'nguy co'])) {
