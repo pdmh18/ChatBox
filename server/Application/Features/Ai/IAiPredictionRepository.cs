@@ -31,6 +31,12 @@ namespace Application.Features.Ai
             int? sprintId,
             CancellationToken cancellationToken = default);
 
+        Task<IReadOnlyList<AiUserDataDto>> GetUsersDataAsync(
+            IReadOnlyList<int> userIds,
+            int projectId,
+            int? sprintId,
+            CancellationToken cancellationToken = default);
+
         Task<int> CountPreviousDependenciesAsync(
             int taskId,
             CancellationToken cancellationToken = default);

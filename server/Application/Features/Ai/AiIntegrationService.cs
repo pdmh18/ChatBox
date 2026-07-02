@@ -11,6 +11,7 @@ namespace Application.Features.Ai
     {
         private const string LateRiskTypeName = "Tre han";
         private const string LateRiskDescription = "Rui ro cong viec co kha nang tre han";
+        private const int AssignmentComparisonAiConcurrencyLimit = 4;
 
         private readonly IAiClient _aiClient;
         private readonly IAiPredictionRepository _repository;
@@ -204,21 +205,11 @@ namespace Application.Features.Ai
                 throw new InvalidOperationException("Dự án chưa có thành viên để so sánh phân công.");
             }
 
-            var users = new List<AiUserDataDto>();
-
-            foreach (var memberId in memberIds)
-            {
-                var user = await _repository.GetUserDataAsync(
-                    memberId,
-                    request.ProjectId,
-                    request.SprintId,
-                    cancellationToken);
-
-                if (user != null)
-                {
-                    users.Add(user);
-                }
-            }
+            var users = await _repository.GetUsersDataAsync(
+                memberIds,
+                request.ProjectId,
+                request.SprintId,
+                cancellationToken);
 
             if (users.Count == 0)
             {
@@ -262,28 +253,41 @@ namespace Application.Features.Ai
                 averageMatchScore: 0m,
                 usesAiOptimization: false);
 
-            var aiMatchOptions = new List<AssignmentUserMatchOption>();
+            using var aiMatchThrottle = new SemaphoreSlim(AssignmentComparisonAiConcurrencyLimit);
 
-            foreach (var user in users)
-            {
-                var aiRequest = new StaffMatchAiRequest
+            var aiMatchTasks = users
+                .Select(async user =>
                 {
-                    SoGioUocTinh = ToDouble(request.HoursPerTask),
-                    PhanTramTaiNhanSu = ToDouble(user.PhanTramTai),
-                    DiemChatLuongTrungBinhLichSu = ToDouble(user.DiemChatLuongTrungBinh)
-                };
+                    await aiMatchThrottle.WaitAsync(cancellationToken);
 
-                var aiResult = await _aiClient.MatchStaffAsync(
-                    aiRequest,
-                    cancellationToken);
+                    try
+                    {
+                        var aiRequest = new StaffMatchAiRequest
+                        {
+                            SoGioUocTinh = ToDouble(request.HoursPerTask),
+                            PhanTramTaiNhanSu = ToDouble(user.PhanTramTai),
+                            DiemChatLuongTrungBinhLichSu = ToDouble(user.DiemChatLuongTrungBinh)
+                        };
 
-                aiMatchOptions.Add(new AssignmentUserMatchOption
-                {
-                    User = user,
-                    AiResult = aiResult,
-                    MatchScore = ClampRatio((decimal)aiResult.XacSuatHieuQua)
-                });
-            }
+                        var aiResult = await _aiClient.MatchStaffAsync(
+                            aiRequest,
+                            cancellationToken);
+
+                        return new AssignmentUserMatchOption
+                        {
+                            User = user,
+                            AiResult = aiResult,
+                            MatchScore = ClampRatio((decimal)aiResult.XacSuatHieuQua)
+                        };
+                    }
+                    finally
+                    {
+                        aiMatchThrottle.Release();
+                    }
+                })
+                .ToList();
+
+            var aiMatchOptions = await Task.WhenAll(aiMatchTasks);
 
             var aiAssignments = BuildAiOptimizedAssignments(
                 users,

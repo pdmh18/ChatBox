@@ -155,6 +155,7 @@ export class AssignmentCompare implements OnInit, OnDestroy {
 
         if (!this.selectedProjectId) {
           this.dataWarning = 'Chua co du an de goi API so sanh AI.';
+          this.message = '';
           this.resetComputedData();
           return;
         }
@@ -305,6 +306,7 @@ export class AssignmentCompare implements OnInit, OnDestroy {
       clearTimeout(this.comparisonDebounceHandle);
     }
 
+    this.comparisonRequestSeq++;
     this.comparisonDebounceHandle = setTimeout(() => {
       this.comparisonDebounceHandle = null;
       this.runAssignmentComparison();
