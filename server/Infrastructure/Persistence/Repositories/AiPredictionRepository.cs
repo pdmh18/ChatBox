@@ -44,6 +44,56 @@ namespace Infrastructure.Persistence.Repositories
                 .FirstOrDefaultAsync(cancellationToken);
         }
 
+        public Task<bool> ProjectExistsAsync(
+            int projectId,
+            CancellationToken cancellationToken = default)
+        {
+            return _context.DuAns
+                .AsNoTracking()
+                .AnyAsync(x => x.MaDuAn == projectId, cancellationToken);
+        }
+
+        public Task<bool> SprintBelongsToProjectAsync(
+            int sprintId,
+            int projectId,
+            CancellationToken cancellationToken = default)
+        {
+            return _context.Sprints
+                .AsNoTracking()
+                .AnyAsync(x => x.MaSprint == sprintId && x.MaDuAn == projectId, cancellationToken);
+        }
+
+        public async Task<IReadOnlyList<AssignmentComparisonTaskDto>> GetAssignmentComparisonTasksAsync(
+            int projectId,
+            int? sprintId,
+            CancellationToken cancellationToken = default)
+        {
+            var query = _context.CongViecs
+                .AsNoTracking()
+                .Where(x =>
+                    x.MaDuAn == projectId &&
+                    x.TrangThai != StatusCanceled);
+
+            if (sprintId.HasValue)
+            {
+                query = query.Where(x => x.MaSprint == sprintId.Value);
+            }
+
+            return await query
+                .Select(x => new AssignmentComparisonTaskDto
+                {
+                    MaCongViec = x.MaCongViec,
+                    NgayBatDau = x.NgayBatDau,
+                    HanChot = x.HanChot,
+                    TrangThai = x.TrangThai,
+                    DoUuTien = x.DoUuTien,
+                    TienDo = x.TienDo,
+                    SoGioUocTinh = x.SoGioUocTinh,
+                    MaNguoiPhuTrach = x.MaNguoiPhuTrach
+                })
+                .ToListAsync(cancellationToken);
+        }
+
         public async Task<AiUserDataDto?> GetUserDataAsync(
             int userId,
             int projectId,
@@ -91,6 +141,93 @@ namespace Infrastructure.Persistence.Repositories
 
             return user;
         }
+
+        public async Task<IReadOnlyList<AiUserDataDto>> GetUsersDataAsync(
+            IReadOnlyList<int> userIds,
+            int projectId,
+            int? sprintId,
+            CancellationToken cancellationToken = default)
+        {
+            var distinctUserIds = userIds
+                .Where(x => x > 0)
+                .Distinct()
+                .ToList();
+
+            if (distinctUserIds.Count == 0)
+            {
+                return Array.Empty<AiUserDataDto>();
+            }
+
+            var users = await _context.NguoiDungs
+                .AsNoTracking()
+                .Where(x => distinctUserIds.Contains(x.MaNguoiDung) && x.DangHoatDong != false)
+                .Select(x => new AiUserDataDto
+                {
+                    MaNguoiDung = x.MaNguoiDung,
+                    HoTen = x.HoTen,
+                    SoNamKinhNghiem = x.SoNamKinhNghiem ?? 0,
+                    KhoiLuongHienTai = 0m,
+                    KhoiLuongToiDa = x.KhoiLuongToiDa ?? 40m,
+                    DiemChatLuongTrungBinh = 5m
+                })
+                .ToListAsync(cancellationToken);
+
+            if (users.Count == 0)
+            {
+                return users;
+            }
+
+            var activeUserIds = users
+                .Select(x => x.MaNguoiDung)
+                .ToList();
+
+            var workloads = await GetWorkloadsFromViewAsync(
+                activeUserIds,
+                projectId,
+                sprintId,
+                cancellationToken);
+
+            var workloadByUser = workloads.ToDictionary(x => x.MaNguoiDung);
+
+            var qualityRows = await _context.NangLucThanhViens
+                .AsNoTracking()
+                .Where(x => activeUserIds.Contains(x.MaNguoiDung))
+                .Select(x => new
+                {
+                    x.MaNguoiDung,
+                    x.DiemChatLuongTrungBinh
+                })
+                .ToListAsync(cancellationToken);
+
+            var qualityByUser = qualityRows
+                .GroupBy(x => x.MaNguoiDung)
+                .ToDictionary(
+                    x => x.Key,
+                    x => x.Select(y => y.DiemChatLuongTrungBinh).FirstOrDefault());
+
+            foreach (var user in users)
+            {
+                if (workloadByUser.TryGetValue(user.MaNguoiDung, out var workload))
+                {
+                    user.KhoiLuongHienTai = workload.TongGioUocTinh;
+                    user.PhanTramTai = ClampRatio(workload.ApLucTai);
+                }
+
+                if (qualityByUser.TryGetValue(user.MaNguoiDung, out var qualityScore))
+                {
+                    user.DiemChatLuongTrungBinh = qualityScore ?? 5m;
+                }
+            }
+
+            var userOrder = distinctUserIds
+                .Select((id, index) => new { id, index })
+                .ToDictionary(x => x.id, x => x.index);
+
+            return users
+                .OrderBy(x => userOrder[x.MaNguoiDung])
+                .ToList();
+        }
+
         private static decimal ClampRatio(decimal value)
         {
             if (value < 0m)
@@ -398,6 +535,53 @@ namespace Infrastructure.Persistence.Repositories
                 .FirstOrDefaultAsync(cancellationToken);
 
             return result ?? new AiWorkloadRow();
+        }
+
+        private async Task<IReadOnlyList<AiUserWorkloadRow>> GetWorkloadsFromViewAsync(
+            IReadOnlyList<int> userIds,
+            int projectId,
+            int? sprintId,
+            CancellationToken cancellationToken)
+        {
+            if (userIds.Count == 0)
+            {
+                return Array.Empty<AiUserWorkloadRow>();
+            }
+
+            var userIdCsv = string.Join(",", userIds.Distinct());
+
+            return await _context.Database
+                .SqlQuery<AiUserWorkloadRow>($"""
+            WITH Candidate AS
+            (
+                SELECT
+                    w.MaNguoiDung,
+                    w.SoTask,
+                    w.TongGioUocTinh,
+                    w.ApLucTai,
+                    ROW_NUMBER() OVER
+                    (
+                        PARTITION BY w.MaNguoiDung
+                        ORDER BY
+                            w.PhanTramTaiTongHop DESC,
+                            w.TongGioUocTinh DESC
+                    ) AS RowNumber
+                FROM dbo.v_Workload_NhanSu_Sprint_NangCao w
+                JOIN STRING_SPLIT({userIdCsv}, ',') ids
+                    ON TRY_CAST(ids.value AS INT) = w.MaNguoiDung
+                WHERE
+                    w.MaDuAnContext = {projectId}
+                    AND ({sprintId} IS NULL OR w.MaSprintContext = {sprintId})
+            )
+            SELECT
+                CAST(ISNULL(MaNguoiDung, 0) AS INT) AS MaNguoiDung,
+                CAST(ISNULL(SoTask, 0) AS BIGINT) AS SoTask,
+                CAST(ISNULL(TongGioUocTinh, 0) AS DECIMAL(18, 2)) AS TongGioUocTinh,
+                CAST(ISNULL(ApLucTai, 0) AS DECIMAL(18, 4)) AS ApLucTai
+            FROM Candidate
+            WHERE RowNumber = 1
+            """)
+                .ToListAsync(cancellationToken);
         }
 
         private async Task<AiWorkloadRow> GetWorkloadExcludingTaskAsync(
@@ -838,6 +1022,17 @@ namespace Infrastructure.Persistence.Repositories
 
         private sealed class AiWorkloadRow
         {
+            public long SoTask { get; set; }
+
+            public decimal TongGioUocTinh { get; set; }
+
+            public decimal ApLucTai { get; set; }
+        }
+
+        private sealed class AiUserWorkloadRow
+        {
+            public int MaNguoiDung { get; set; }
+
             public long SoTask { get; set; }
 
             public decimal TongGioUocTinh { get; set; }

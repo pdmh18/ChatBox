@@ -25,5 +25,9 @@ namespace Application.Features.Ai
         Task<IReadOnlyList<BottleneckResultDto>> AnalyzeBottlenecksAsync(
             int topN,
             CancellationToken cancellationToken = default);
+
+        Task<AssignmentComparisonResultDto> CompareAssignmentAsync(
+            AssignmentComparisonRequestDto request,
+            CancellationToken cancellationToken = default);
     }
 }

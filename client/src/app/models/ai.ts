@@ -82,5 +82,67 @@ export interface ApiErrorResponse {
   detail?: string;
 }
 
+export interface AssignmentComparisonRequest {
+  projectId: number;
+  sprintId?: number | null;
+  newTaskCount: number;
+  hoursPerTask: number;
+  urgentPercent: number;
+}
+
+export interface AssignmentComparisonResult {
+  projectId: number;
+  sprintId?: number | null;
+  existingTaskCount: number;
+  existingEstimatedHours: number;
+  existingAverageRiskPercent: number;
+  newTaskCount: number;
+  hoursPerTask: number;
+  urgentPercent: number;
+  totalNewHours: number;
+  traditional: AssignmentComparisonScenario;
+  aiOptimized: AssignmentComparisonScenario;
+  riskReductionPercent: number;
+  delayDaysReduced: number;
+  suggestions: AssignmentComparisonSuggestion[];
+  calculationNote: string;
+}
+
+export interface AssignmentComparisonScenario {
+  scenario: string;
+  riskPercent: number;
+  delayDays: number;
+  totalAssignedHours: number;
+  averageWorkloadHours: number;
+  maxWorkloadPercent: number;
+  balanceScore: number;
+  averageMatchScore: number;
+  workloads: AssignmentComparisonWorkload[];
+}
+
+export interface AssignmentComparisonWorkload {
+  userId: number;
+  fullName: string;
+  currentHours: number;
+  addedHours: number;
+  projectedHours: number;
+  capacityHours: number;
+  projectedLoadPercent: number;
+}
+
+export interface AssignmentComparisonSuggestion {
+  simulatedTaskIndex: number;
+  simulatedTaskName: string;
+  suggestedUserId: number;
+  suggestedUserName: string;
+  estimatedHours: number;
+  isUrgent: boolean;
+  matchScore: number;
+  workloadScore: number;
+  experienceScore: number;
+  matchLevel: string;
+  reason: string;
+}
+
 
 

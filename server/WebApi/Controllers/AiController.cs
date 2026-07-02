@@ -80,6 +80,25 @@ public class AiController : ControllerBase
         }
     }
 
+    [HttpPost("assignment-comparison")]
+    public async Task<ActionResult<AssignmentComparisonResultDto>> CompareAssignment(
+        [FromBody] AssignmentComparisonRequestDto request,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var result = await _aiIntegrationService.CompareAssignmentAsync(
+                request,
+                cancellationToken);
+
+            return Ok(result);
+        }
+        catch (Exception ex)
+        {
+            return HandleException(ex);
+        }
+    }
+
     private ObjectResult HandleException(Exception ex)
     {
         return ex switch
