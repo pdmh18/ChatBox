@@ -1,11 +1,17 @@
-import { ChangeDetectorRef, Component, OnInit, NgZone } from '@angular/core';
+import { ChangeDetectorRef, Component, NgZone, OnDestroy, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { catchError, finalize, forkJoin, from, map, mergeMap, of } from 'rxjs';
-import { StaffMatchResult } from '../../models/ai';
+import { catchError, finalize, forkJoin, of } from 'rxjs';
+import {
+  AssignmentComparisonRequest,
+  AssignmentComparisonResult,
+  AssignmentComparisonScenario,
+  AssignmentComparisonSuggestion,
+  AssignmentComparisonWorkload,
+} from '../../models/ai';
 import { LookupItemDto, UserLookupDto } from '../../models/lookups.model';
 import { Task } from '../../models/task';
-import { LookupService } from '../../services/lookup.service';
 import { AiService } from '../../services/ai';
+import { LookupService } from '../../services/lookup.service';
 import { TaskService } from '../../services/task';
 
 interface DeveloperLoad {
@@ -26,6 +32,7 @@ interface CompareResult {
   riskScore: number;
   predictedDelayDays: number;
   balanceScore: number;
+  averageMatchScore?: number;
   description: string;
 }
 
@@ -34,7 +41,9 @@ interface WorkloadBar {
   name: string;
   role: string;
   currentHours: number;
+  addedHours: number;
   projectedHours: number;
+  capacityHours: number;
   percent: number;
   statusLabel: string;
   statusClass: 'low' | 'medium' | 'high' | 'danger';
@@ -51,6 +60,7 @@ interface AiAssignment {
   workloadAfter: number;
   reason: string;
   factors: string[];
+  matchLevel: string;
   matchScore?: number;
   modelName?: string;
   aiReason?: string | null;
@@ -65,7 +75,7 @@ interface AiAssignment {
   templateUrl: './assignment-compare.html',
   styleUrl: './assignment-compare.scss',
 })
-export class AssignmentCompare implements OnInit {
+export class AssignmentCompare implements OnInit, OnDestroy {
   projects: LookupItemDto[] = [];
   users: UserLookupDto[] = [];
   tasks: Task[] = [];
@@ -74,7 +84,7 @@ export class AssignmentCompare implements OnInit {
   newTaskCount = 5;
   hoursPerTask = 8;
   urgentPercent = 40;
-  message = 'Đang tải dữ liệu nền từ backend API...';
+  message = 'Dang tai du lieu nen tu backend API...';
   dataWarning = '';
   isLoading = false;
   isAiSuggestionLoading = false;
@@ -87,13 +97,10 @@ export class AssignmentCompare implements OnInit {
   aiAssignments: AiAssignment[] = [];
   traditionalWorkloads: WorkloadBar[] = [];
   aiWorkloads: WorkloadBar[] = [];
+  comparisonResult: AssignmentComparisonResult | null = null;
 
-  readonly sprintMinHours = 30;
-  readonly sprintMaxHours = 60;
-  readonly monthlyFullTimeHours = 160;
-
-  private suggestionDebounceHandle: ReturnType<typeof setTimeout> | null = null;
-  private suggestionRequestSeq = 0;
+  private comparisonDebounceHandle: ReturnType<typeof setTimeout> | null = null;
+  private comparisonRequestSeq = 0;
 
   constructor(
     private lookupService: LookupService,
@@ -104,33 +111,38 @@ export class AssignmentCompare implements OnInit {
   ) {}
 
   ngOnInit(): void {
-    // Vừa mở trang là tự tải toàn bộ dữ liệu nền từ API.
-    // Người dùng không cần kéo slider "Số task mới" thì dữ liệu mới hiện.
     this.loadData();
   }
 
+  ngOnDestroy(): void {
+    if (this.comparisonDebounceHandle) {
+      clearTimeout(this.comparisonDebounceHandle);
+    }
+  }
 
   onScenarioChanged(): void {
-    // Slider/chọn dự án chỉ mô phỏng lại kịch bản.
-    // Không gọi API AI tự động để tránh chậm và tránh request liên tục.
-    this.recalculate();
-    this.hasLoadedAiSuggestions = false;
-    this.isAiSuggestionLoading = false;
-    this.message = 'Đã cập nhật kịch bản mô phỏng. Bấm “Phân tích bằng AI” để tải gợi ý giao task từ API.';
+    this.normalizeInputs();
+    this.selectedAssignment = null;
+    this.buildDeveloperLoads();
+
+    if (!this.hasLoadedInitialData) {
+      return;
+    }
+
+    this.message = 'Dang gui kich ban so sanh len backend...';
+    this.queueAssignmentComparison();
     this.refreshUi();
   }
 
   loadData(): void {
     this.isLoading = true;
     this.hasLoadedInitialData = false;
-    this.message = 'Đang tự động tải dữ liệu nền từ backend API...';
+    this.message = 'Dang tai du lieu nen tu backend API...';
 
-    // Projects, Users, Tasks được gọi song song và có cache ở service.
-    // Khi dữ liệu nền xong, UI render ngay; AI suggestions chạy tiếp ở nền.
     forkJoin({
       projects: this.lookupService.getProjects(),
-      users: this.lookupService.getUsers(),
-      tasks: this.taskService.getTaskViews({ pageNumber: 1, pageSize: 300 }),
+      users: this.lookupService.getUsers().pipe(catchError(() => of([] as UserLookupDto[]))),
+      tasks: this.taskService.getTaskViews({ pageNumber: 1, pageSize: 300 }).pipe(catchError(() => of([] as Task[]))),
     }).subscribe({
       next: ({ projects, users, tasks }) => {
         this.projects = projects;
@@ -138,110 +150,32 @@ export class AssignmentCompare implements OnInit {
         this.tasks = tasks;
         this.selectedProjectId = this.selectedProjectId || projects[0]?.id || 0;
         this.hasLoadedInitialData = true;
-
-        // Render dữ liệu nền ngay lập tức: KPI, workload, bảng nhân sự.
-        this.recalculate();
         this.isLoading = false;
-        this.message = 'Đã tải dữ liệu nền. Bấm “Phân tích bằng AI” để tải gợi ý giao task.';
-        this.refreshUi();
+        this.buildDeveloperLoads();
+
+        if (!this.selectedProjectId) {
+          this.dataWarning = 'Chua co du an de goi API so sanh AI.';
+          this.resetComputedData();
+          return;
+        }
+
+        this.loadAiAnalysis();
       },
       error: () => {
         this.projects = [];
         this.users = [];
         this.tasks = [];
         this.hasLoadedInitialData = false;
-        this.message = 'Chưa tải được dữ liệu API. Kiểm tra backend port 49261 rồi mở lại trang So sánh AI.';
         this.isLoading = false;
-        this.recalculate();
-        this.refreshUi();
+        this.message = 'Chua tai duoc du lieu API. Kiem tra backend port 49261 roi mo lai trang So sanh AI.';
+        this.resetComputedData();
       },
     });
   }
 
   recalculate(): void {
-    this.normalizeInputs();
-    this.selectedAssignment = null;
-
-    if (!this.projects.length || !this.users.length) {
-      this.dataWarning = 'Thiếu dữ liệu dự án hoặc nhân sự từ backend API nên chưa thể lập báo cáo so sánh.';
-      this.resetComputedData();
-      this.refreshUi();
-      return;
-    }
-
-    const projectTasks = this.getProjectTasks();
-    const developers = this.users.filter((user) => this.isDeveloperRole(user.vaiTro));
-
-    if (!developers.length) {
-      this.dataWarning = 'Backend chưa có nhân sự vai trò lập trình viên để AI phân bổ task.';
-      this.resetComputedData();
-      this.refreshUi();
-      return;
-    }
-
-    this.dataWarning = '';
-    const totalNewHours = this.newTaskCount * this.hoursPerTask;
-
-    this.developerLoads = developers.map((user) => {
-      const assignedTasks = projectTasks.filter((task) => task.assigneeId === user.id || task.assignee === user.hoTen);
-      // Dùng trực tiếp tổng giờ ước tính từ backend, không normalize giả tạo
-      const currentHours = this.clamp(
-        assignedTasks.reduce((sum, task) => sum + (task.estimatedHours ?? this.hoursPerTask), 0),
-        0,
-        this.sprintMaxHours * 2
-      );
-      const currentRisk = assignedTasks.length
-        ? Math.round(assignedTasks.reduce((sum, task) => sum + task.riskScore, 0) / assignedTasks.length)
-        : this.getBaseRiskByLoad(currentHours);
-
-      return {
-        id: user.id,
-        name: user.hoTen,
-        role: user.vaiTro,
-        currentTasks: assignedTasks.length,
-        currentHours,
-        currentRisk,
-      };
-    });
-
-    this.traditionalWorkloads = this.buildWorkloads('traditional');
-    this.aiWorkloads = this.buildWorkloads('ai');
-
-    const traditionalRisk = this.calculateTraditionalRisk(totalNewHours);
-    const aiRisk = this.calculateAiRisk(totalNewHours);
-
-    this.compareResults = [
-      {
-        id: 'traditional',
-        method: 'Phân công truyền thống',
-        subtitle: 'PM tự chia theo kinh nghiệm',
-        totalHours: totalNewHours,
-        averageLoad: this.getAverageLoad(totalNewHours, false),
-        riskScore: traditionalRisk,
-        predictedDelayDays: Math.max(1, Math.ceil(traditionalRisk / 18)),
-        balanceScore: this.getBalanceScore(this.traditionalWorkloads),
-        description: 'Dễ dồn việc vào một vài người quen xử lý, tạo chênh lệch tải và tăng nguy cơ trễ deadline.',
-      },
-      {
-        id: 'ai',
-        method: 'AI tối ưu nguồn lực',
-        subtitle: 'AI xét workload, risk và sức chứa sprint',
-        totalHours: totalNewHours,
-        averageLoad: this.getAverageLoad(totalNewHours, true),
-        riskScore: aiRisk,
-        predictedDelayDays: Math.max(1, Math.ceil(aiRisk / 28)),
-        balanceScore: this.getBalanceScore(this.aiWorkloads),
-        description: 'AI phân bổ đều hơn dựa trên tải hiện tại, rủi ro trung bình và số giờ còn lại của từng lập trình viên.',
-      },
-    ];
-
-    if (!this.isAiSuggestionLoading) {
-      this.aiAssignments = [];
-    }
-
-    this.refreshUi();
+    this.loadAiAnalysis();
   }
-
 
   get displayedTraditionalWorkloads(): WorkloadBar[] {
     return this.getCompactWorkloads(this.traditionalWorkloads);
@@ -259,7 +193,6 @@ export class AssignmentCompare implements OnInit {
     return Math.max(0, this.aiWorkloads.length - this.displayedAiWorkloads.length);
   }
 
-
   get displayedDeveloperLoads(): DeveloperLoad[] {
     return this.getTopDevelopers(this.developerLoads);
   }
@@ -269,11 +202,15 @@ export class AssignmentCompare implements OnInit {
   }
 
   get selectedProjectName(): string {
-    return this.projects.find((project) => project.id === Number(this.selectedProjectId))?.name ?? 'Chưa chọn dự án';
+    return this.projects.find((project) => project.id === Number(this.selectedProjectId))?.name ?? 'Chua chon du an';
   }
 
   get currentProjectTaskCount(): number {
-    return this.getProjectTasks().length;
+    return this.comparisonResult?.existingTaskCount ?? this.getProjectTasks().length;
+  }
+
+  get totalNewHours(): number {
+    return this.comparisonResult?.totalNewHours ?? this.newTaskCount * this.hoursPerTask;
   }
 
   get traditionalResult(): CompareResult | undefined {
@@ -285,37 +222,40 @@ export class AssignmentCompare implements OnInit {
   }
 
   get improvementText(): string {
-    const traditional = this.traditionalResult?.riskScore ?? 0;
-    const ai = this.aiResult?.riskScore ?? 0;
-    const savedDays = Math.max(0, (this.traditionalResult?.predictedDelayDays ?? 0) - (this.aiResult?.predictedDelayDays ?? 0));
+    if (this.comparisonResult) {
+      return `Phuong an co ho tro AI giam rui ro ${this.riskReduction}% va rut ngan ${this.delaySaved} ngay tre du bao.`;
+    }
 
-    return traditional && ai
-      ? `AI giúp giảm rủi ro từ ${traditional}% xuống ${ai}% và giảm khoảng ${savedDays} ngày trễ dự báo trong cùng một kịch bản giao việc.`
-      : 'Cần đủ dữ liệu dự án, nhân sự và task từ backend để tính before/after.';
+    return 'Can goi API so sanh cua backend de tinh before/after theo du lieu that.';
   }
 
   get riskReduction(): number {
-    const traditional = this.traditionalResult?.riskScore ?? 0;
-    const ai = this.aiResult?.riskScore ?? 0;
-    return Math.max(0, traditional - ai);
+    return Math.max(0, Math.round(this.comparisonResult?.riskReductionPercent ?? 0));
   }
 
   get delaySaved(): number {
-    return Math.max(0, (this.traditionalResult?.predictedDelayDays ?? 0) - (this.aiResult?.predictedDelayDays ?? 0));
+    return Math.max(0, Math.round(this.comparisonResult?.delayDaysReduced ?? 0));
   }
 
   loadAiAnalysis(): void {
     if (this.isLoading || this.isAiSuggestionLoading) return;
 
     if (!this.hasLoadedInitialData) {
-      this.message = 'Dữ liệu nền chưa sẵn sàng. Vui lòng chờ hệ thống tải xong Projects, Tasks và Nhân sự.';
+      this.message = 'Du lieu nen chua san sang. Vui long cho he thong tai xong Projects, Tasks va Nhan su.';
       return;
     }
 
-    this.message = 'Đang phân tích AI và tải gợi ý giao task từ API...';
-    this.hasLoadedAiSuggestions = true;
-    this.refreshUi();
-    this.loadAiAssignmentSuggestions();
+    if (!this.selectedProjectId) {
+      this.dataWarning = 'Vui long chon du an truoc khi phan tich.';
+      return;
+    }
+
+    if (this.comparisonDebounceHandle) {
+      clearTimeout(this.comparisonDebounceHandle);
+      this.comparisonDebounceHandle = null;
+    }
+
+    this.runAssignmentComparison();
   }
 
   openExplanation(assignment?: AiAssignment): void {
@@ -329,14 +269,14 @@ export class AssignmentCompare implements OnInit {
   }
 
   applyAiPlan(): void {
-    this.message = 'Đã chọn phương án phân công AI trong bản demo. Khi tích hợp nghiệp vụ thật, nút này sẽ gọi API cập nhật người phụ trách task.';
+    this.message = 'Phuong an dang la mo phong tu API so sanh cua backend, chua cap nhat nguoi phu trach task that.';
     window.setTimeout(() => (this.message = ''), 3500);
   }
 
   getRiskLevel(score: number): string {
     if (score >= 70) return 'Cao';
-    if (score >= 45) return 'Trung bình';
-    return 'Thấp';
+    if (score >= 45) return 'Trung binh';
+    return 'Thap';
   }
 
   getRiskClass(score: number): 'low' | 'medium' | 'high' | 'danger' {
@@ -360,146 +300,194 @@ export class AssignmentCompare implements OnInit {
     return `${assignment.taskName}-${assignment.developer}-${index}`;
   }
 
-
-  private queueAiAssignmentSuggestions(delayMs = 350): void {
-    if (this.suggestionDebounceHandle) {
-      clearTimeout(this.suggestionDebounceHandle);
+  private queueAssignmentComparison(delayMs = 450): void {
+    if (this.comparisonDebounceHandle) {
+      clearTimeout(this.comparisonDebounceHandle);
     }
 
-    this.suggestionDebounceHandle = setTimeout(() => {
-      this.loadAiAssignmentSuggestions();
+    this.comparisonDebounceHandle = setTimeout(() => {
+      this.comparisonDebounceHandle = null;
+      this.runAssignmentComparison();
     }, delayMs);
   }
 
-  private loadAiAssignmentSuggestions(): void {
-    const tasksForSuggestion = this.getTasksForAiSuggestion();
-    const requestSeq = ++this.suggestionRequestSeq;
+  private runAssignmentComparison(): void {
+    this.normalizeInputs();
+    const requestSeq = ++this.comparisonRequestSeq;
+    const payload: AssignmentComparisonRequest = {
+      projectId: Number(this.selectedProjectId),
+      sprintId: null,
+      newTaskCount: this.newTaskCount,
+      hoursPerTask: this.hoursPerTask,
+      urgentPercent: this.urgentPercent,
+    };
 
-    if (!tasksForSuggestion.length || !this.developerLoads.length) {
-      this.aiAssignments = [];
-      this.isAiSuggestionLoading = false;
-      this.hasLoadedAiSuggestions = true;
-      this.message = 'Chưa có đủ task hoặc nhân sự để AI đề xuất giao việc.';
-      this.cdr.detectChanges();
-      return;
-    }
-
-    // Không chờ toàn bộ API xong mới render. Kết quả nào về trước sẽ hiện trước.
-    // Giới hạn 3 request song song để backend/AI server không bị nghẽn.
-    this.aiAssignments = [];
     this.isAiSuggestionLoading = true;
+    this.hasLoadedAiSuggestions = true;
+    this.dataWarning = '';
+    this.message = 'Dang goi API so sanh phan cong tu backend...';
+    this.refreshUi();
 
-    from(tasksForSuggestion)
+    this.aiService
+      .compareAssignment(payload)
       .pipe(
-        mergeMap(
-          (task) =>
-            this.aiService.suggestAssignees(task.id).pipe(
-              map((suggestions) => this.mapBestAiSuggestion(task, suggestions)),
-              catchError(() => of(null))
-            ),
-          3
-        ),
         finalize(() => {
-          if (requestSeq !== this.suggestionRequestSeq) return;
+          if (requestSeq !== this.comparisonRequestSeq) return;
 
-          // Bảo đảm Angular render lại ngay khi API AI chạy xong.
-          // Trước đó có trường hợp API trả kết quả nhưng UI chỉ hiện sau khi click sang control khác.
           this.ngZone.run(() => {
             this.isAiSuggestionLoading = false;
-            this.hasLoadedAiSuggestions = true;
-
-            if (!this.aiAssignments.length) {
-              this.message = 'API AI chưa trả được dữ liệu đề xuất giao task cho dự án này.';
-              window.setTimeout(() => {
-                this.ngZone.run(() => {
-                  this.message = '';
-                  this.cdr.detectChanges();
-                });
-              }, 3500);
-            } else {
-              this.message = '';
-            }
-
             this.cdr.detectChanges();
           });
         })
       )
-      .subscribe((assignment) => {
-        if (requestSeq !== this.suggestionRequestSeq || !assignment) return;
+      .subscribe({
+        next: (result) => {
+          if (requestSeq !== this.comparisonRequestSeq) return;
 
-        this.ngZone.run(() => {
-          // Luôn gán mảng mới để Angular cập nhật @for ngay lập tức.
-          this.aiAssignments = [...this.aiAssignments, assignment]
-            .sort((a, b) => b.confidence - a.confidence);
-          this.hasLoadedAiSuggestions = true;
-          this.cdr.detectChanges();
-        });
+          this.ngZone.run(() => {
+            this.applyComparisonResult(result);
+            this.message = '';
+            this.cdr.detectChanges();
+          });
+        },
+        error: (error) => {
+          if (requestSeq !== this.comparisonRequestSeq) return;
+
+          this.ngZone.run(() => {
+            this.handleComparisonError(error);
+            this.cdr.detectChanges();
+          });
+        },
       });
   }
 
-  private getTasksForAiSuggestion(): Task[] {
-    return [...this.getProjectTasks()]
-      .filter((task) => task.status !== 'Hoan thanh' && task.status !== 'Da huy')
-      .sort((a, b) => (b.riskScore ?? 0) - (a.riskScore ?? 0))
-      .slice(0, Math.min(this.newTaskCount, 6));
-  }
+  private applyComparisonResult(result: AssignmentComparisonResult): void {
+    this.comparisonResult = result;
+    this.newTaskCount = result.newTaskCount;
+    this.hoursPerTask = result.hoursPerTask;
+    this.urgentPercent = result.urgentPercent;
 
-  private mapBestAiSuggestion(task: Task, suggestions: StaffMatchResult[]): AiAssignment | null {
-    if (!suggestions?.length) return null;
-
-    const best = [...suggestions].sort((a, b) => Number(b.diemPhuHop ?? 0) - Number(a.diemPhuHop ?? 0))[0];
-    const developer = this.developerLoads.find((item) => item.id === best.maNguoiDuocDeXuat);
-    const workloadBefore = developer?.currentHours ?? 0;
-    const workloadAfter = workloadBefore + (task.estimatedHours ?? this.hoursPerTask);
-    const matchScore = this.toPercent(best.diemPhuHop);
-    const skillScore = best.diemKyNang == null ? null : this.toPercent(best.diemKyNang);
-    const workloadScore = best.diemKhoiLuong == null ? null : this.toPercent(best.diemKhoiLuong);
-    const experienceScore = best.diemKinhNghiem == null ? null : this.toPercent(best.diemKinhNghiem);
-    const riskAfterAssign = this.clamp(
-      Math.round((task.riskScore ?? 35) * 0.45 + (100 - matchScore) * 0.25 + (workloadAfter / this.sprintMaxHours) * 18),
-      8,
-      75
-    );
-
-    const factors = [
-      `Điểm phù hợp AI: ${matchScore}%`,
-      skillScore == null ? 'Điểm kỹ năng: API chưa trả dữ liệu' : `Điểm kỹ năng: ${skillScore}%`,
-      workloadScore == null ? 'Điểm workload: API chưa trả dữ liệu' : `Điểm workload: ${workloadScore}%`,
-      experienceScore == null ? 'Điểm kinh nghiệm: API chưa trả dữ liệu' : `Điểm kinh nghiệm: ${experienceScore}%`,
-      `Workload trước/sau: ${workloadBefore}h → ${workloadAfter}h`,
+    this.compareResults = [
+      this.mapScenarioToCompareResult(
+        'traditional',
+        'Phan cong truyen thong',
+        'PM tu chia theo kinh nghiem',
+        result.traditional,
+        'Ket qua do backend tinh dua tren workload hien tai va kich ban giao viec truyen thong.'
+      ),
+      this.mapScenarioToCompareResult(
+        'ai',
+        'Phan cong co ho tro AI',
+        'BE dung diem AI staff matching',
+        result.aiOptimized,
+        'Backend goi AI cham diem phu hop nhan su, sau do mo phong workload va risk sau phan cong.'
+      ),
     ];
 
-    if (best.lyDo) {
-      factors.unshift(best.lyDo);
+    this.traditionalWorkloads = this.mapWorkloads(result.traditional.workloads);
+    this.aiWorkloads = this.mapWorkloads(result.aiOptimized.workloads);
+    this.aiAssignments = result.suggestions.map((item) => this.mapSuggestion(item, result.aiOptimized.riskPercent));
+    this.selectedAssignment = null;
+    this.dataWarning = '';
+  }
+
+  private handleComparisonError(error: { status?: number; error?: { message?: string; detail?: string } }): void {
+    this.comparisonResult = null;
+    this.compareResults = [];
+    this.traditionalWorkloads = [];
+    this.aiWorkloads = [];
+    this.aiAssignments = [];
+    this.selectedAssignment = null;
+
+    if (error?.status === 503) {
+      this.message = 'Khong the goi AI server de phan tich phuong an toi uu. Vui long kiem tra ai_server.';
+      return;
     }
 
+    this.message =
+      error?.error?.message ||
+      error?.error?.detail ||
+      'Chua goi duoc API so sanh AI. Kiem tra backend va thu lai.';
+  }
+
+  private mapScenarioToCompareResult(
+    id: 'traditional' | 'ai',
+    method: string,
+    subtitle: string,
+    scenario: AssignmentComparisonScenario,
+    description: string
+  ): CompareResult {
     return {
-      taskName: task.name,
-      developer: best.hoTenNguoiDuocDeXuat || developer?.name || `Nhân sự #${best.maNguoiDuocDeXuat}`,
-      developerRole: developer?.role ?? 'Nhân sự được AI đề xuất',
-      estimatedHours: task.estimatedHours ?? this.hoursPerTask,
-      workloadBefore,
-      workloadAfter,
-      riskAfterAssign,
-      confidence: matchScore,
-      matchScore,
-      modelName: best.tenMoHinh,
-      aiReason: best.lyDo,
-      skillScore,
-      workloadScore,
-      experienceScore,
-      reason: best.lyDo || 'Đề xuất được lấy trực tiếp từ API AI dựa trên điểm phù hợp nhân sự, workload và kinh nghiệm.',
-      factors,
+      id,
+      method,
+      subtitle,
+      totalHours: Math.round(scenario.totalAssignedHours),
+      averageLoad: Math.round(scenario.averageWorkloadHours),
+      riskScore: Math.round(scenario.riskPercent),
+      predictedDelayDays: Math.round(scenario.delayDays),
+      balanceScore: Math.round(scenario.balanceScore),
+      averageMatchScore: id === 'ai' ? this.toPercent(scenario.averageMatchScore) : undefined,
+      description,
     };
   }
 
-  private toPercent(value: number | string): number {
-    const numeric = Number(value) || 0;
-    const percent = numeric <= 1 ? numeric * 100 : numeric;
-    return this.clamp(Math.round(percent), 0, 100);
+  private mapWorkloads(workloads: AssignmentComparisonWorkload[]): WorkloadBar[] {
+    return workloads.map((item) => {
+      const percent = this.clamp(Math.round(item.projectedLoadPercent), 0, 100);
+
+      return {
+        id: item.userId,
+        name: item.fullName || `Nhan su #${item.userId}`,
+        role: '',
+        currentHours: Math.round(item.currentHours),
+        addedHours: Math.round(item.addedHours),
+        projectedHours: Math.round(item.projectedHours),
+        capacityHours: Math.round(item.capacityHours),
+        percent,
+        statusClass: this.getWorkloadStatusClass(percent),
+        statusLabel: this.getWorkloadStatusLabel(percent),
+      };
+    });
+  }
+
+  private mapSuggestion(item: AssignmentComparisonSuggestion, scenarioRiskPercent: number): AiAssignment {
+    const matchScore = this.toPercent(item.matchScore);
+    const workloadScore = this.toPercent(item.workloadScore);
+    const experienceScore = Math.round(Number(item.experienceScore) || 0);
+    const workloadBefore = this.findCurrentHours(item.suggestedUserId);
+    const workloadAfter = workloadBefore + Math.round(item.estimatedHours);
+    const factors = [
+      item.reason || 'Backend chua tra ly do chi tiet.',
+      `Diem phu hop AI: ${matchScore}%`,
+      `Diem tai/con ranh: ${workloadScore}%`,
+      `Kinh nghiem: ${experienceScore}`,
+      `Muc phu hop: ${item.matchLevel || 'N/A'}`,
+      item.isUrgent ? 'Task mo phong thuoc nhom khan cap.' : 'Task mo phong khong thuoc nhom khan cap.',
+    ];
+
+    return {
+      taskName: item.simulatedTaskName || `Task mo phong #${item.simulatedTaskIndex}`,
+      developer: item.suggestedUserName || `Nhan su #${item.suggestedUserId}`,
+      developerRole: item.matchLevel || 'Nhan su duoc AI de xuat',
+      estimatedHours: Math.round(item.estimatedHours),
+      riskAfterAssign: Math.round(scenarioRiskPercent),
+      confidence: matchScore,
+      workloadBefore,
+      workloadAfter,
+      reason: item.reason || 'De xuat lay tu API so sanh phan cong cua backend.',
+      factors,
+      matchLevel: item.matchLevel || 'N/A',
+      matchScore,
+      modelName: 'Assignment Comparison API',
+      aiReason: item.reason,
+      skillScore: null,
+      workloadScore,
+      experienceScore,
+    };
   }
 
   private resetComputedData(): void {
+    this.comparisonResult = null;
     this.developerLoads = [];
     this.compareResults = [];
     this.aiAssignments = [];
@@ -509,9 +497,33 @@ export class AssignmentCompare implements OnInit {
   }
 
   private normalizeInputs(): void {
-    this.newTaskCount = this.clamp(Math.round(Number(this.newTaskCount) || 1), 1, 12);
-    this.hoursPerTask = this.clamp(Math.round(Number(this.hoursPerTask) || 8), 4, 16);
+    this.newTaskCount = this.clamp(Math.round(Number(this.newTaskCount) || 1), 1, 100);
+    this.hoursPerTask = this.clamp(Math.round(Number(this.hoursPerTask) || 8), 1, 200);
     this.urgentPercent = this.clamp(Math.round(Number(this.urgentPercent) || 0), 0, 100);
+  }
+
+  private buildDeveloperLoads(): void {
+    const projectTasks = this.getProjectTasks();
+    const developers = this.users.filter((user) => this.isDeveloperRole(user.vaiTro));
+
+    this.developerLoads = developers.map((user) => {
+      const assignedTasks = projectTasks.filter((task) => task.assigneeId === user.id || task.assignee === user.hoTen);
+      const currentHours = Math.round(
+        assignedTasks.reduce((sum, task) => sum + (task.estimatedHours ?? this.hoursPerTask), 0)
+      );
+      const currentRisk = assignedTasks.length
+        ? Math.round(assignedTasks.reduce((sum, task) => sum + task.riskScore, 0) / assignedTasks.length)
+        : 0;
+
+      return {
+        id: user.id,
+        name: user.hoTen,
+        role: user.vaiTro,
+        currentTasks: assignedTasks.length,
+        currentHours,
+        currentRisk,
+      };
+    });
   }
 
   private getProjectTasks(): Task[] {
@@ -521,85 +533,24 @@ export class AssignmentCompare implements OnInit {
 
   private isDeveloperRole(role?: string | null): boolean {
     const normalized = (role || '').toLowerCase();
-    return normalized.includes('lập trình') || normalized.includes('lap trinh') || normalized.includes('developer');
+    return normalized.includes('lap trinh') || normalized.includes('developer') || normalized.includes('lập trình');
   }
 
-  // normalizeSprintHours đã bị xóa: hàm cũ bỏ qua dữ liệu giờ thực từ backend khi
-  // rawHours nằm ngoài [sprintMinHours, sprintMaxHours], thay bằng giá trị giả dựa vào index.
-  // Nay developerLoads dùng trực tiếp tổng soGioUocTinh từ backend.
+  private findCurrentHours(userId: number): number {
+    const workload =
+      this.aiWorkloads.find((item) => item.id === userId) ||
+      this.traditionalWorkloads.find((item) => item.id === userId);
 
-  private calculateTraditionalRisk(totalNewHours: number): number {
-    const maxLoad = Math.max(0, ...this.traditionalWorkloads.map((developer) => developer.projectedHours));
-    const urgentBonus = Math.round(this.urgentPercent * 0.35);
-    const overloadBonus = maxLoad >= 75 ? 26 : maxLoad >= 65 ? 20 : maxLoad >= 55 ? 14 : 8;
-    return this.clamp(Math.round(totalNewHours * 0.65 + urgentBonus + overloadBonus), 45, 95);
+    if (workload) return workload.currentHours;
+
+    return this.developerLoads.find((item) => item.id === userId)?.currentHours ?? 0;
   }
 
-  private calculateAiRisk(totalNewHours: number): number {
-    const activeDevelopers = Math.max(1, this.developerLoads.length);
-    const balancedHours = totalNewHours / activeDevelopers;
-    const avgCurrentRisk = this.developerLoads.length
-      ? this.developerLoads.reduce((sum, developer) => sum + developer.currentRisk, 0) / this.developerLoads.length
-      : 20;
-
-    return this.clamp(Math.round(avgCurrentRisk * 0.32 + balancedHours * 0.82 + this.urgentPercent * 0.14), 18, 55);
+  private toPercent(value: number | string): number {
+    const numeric = Number(value) || 0;
+    const percent = numeric <= 1 ? numeric * 100 : numeric;
+    return this.clamp(Math.round(percent), 0, 100);
   }
-
-  private getAverageLoad(totalNewHours: number, isAi: boolean): number {
-    const activeDevelopers = Math.max(1, this.developerLoads.length);
-    const currentAverage = this.developerLoads.length
-      ? this.developerLoads.reduce((sum, developer) => sum + developer.currentHours, 0) / activeDevelopers
-      : 36;
-    const newHoursPerDeveloper = totalNewHours / activeDevelopers;
-    const methodFactor = isAi ? 0.72 : 0.95;
-
-    return this.clamp(Math.round(currentAverage + newHoursPerDeveloper * methodFactor), this.sprintMinHours, this.sprintMaxHours + 15);
-  }
-
-  private buildWorkloads(method: 'traditional' | 'ai'): WorkloadBar[] {
-    if (!this.developerLoads.length) return [];
-
-    const plannedHours = new Map<number, number>();
-    this.developerLoads.forEach((developer) => plannedHours.set(developer.id, 0));
-
-    if (method === 'traditional') {
-      const ordered = [...this.developerLoads].sort((a, b) => b.currentTasks - a.currentTasks || b.currentHours - a.currentHours);
-      for (let index = 0; index < this.newTaskCount; index++) {
-        const target = ordered[index < Math.ceil(this.newTaskCount * 0.65) ? 0 : index % ordered.length];
-        plannedHours.set(target.id, (plannedHours.get(target.id) ?? 0) + this.hoursPerTask);
-      }
-    } else {
-      const ordered = [...this.developerLoads].sort((a, b) => {
-        const scoreA = a.currentHours + a.currentRisk * 0.6 + a.currentTasks * 4;
-        const scoreB = b.currentHours + b.currentRisk * 0.6 + b.currentTasks * 4;
-        return scoreA - scoreB;
-      });
-
-      for (let index = 0; index < this.newTaskCount; index++) {
-        const target = ordered[index % ordered.length];
-        plannedHours.set(target.id, (plannedHours.get(target.id) ?? 0) + this.hoursPerTask);
-      }
-    }
-
-    return this.developerLoads.map((developer) => {
-      const projectedHours = developer.currentHours + (plannedHours.get(developer.id) ?? 0);
-      const percent = this.clamp(Math.round((projectedHours / this.sprintMaxHours) * 100), 0, 100);
-      const statusClass = this.getWorkloadStatusClass(percent);
-
-      return {
-        id: developer.id,
-        name: developer.name,
-        role: developer.role,
-        currentHours: developer.currentHours,
-        projectedHours,
-        percent,
-        statusClass,
-        statusLabel: this.getWorkloadStatusLabel(percent),
-      };
-    });
-  }
-
-
 
   private getTopDevelopers(developers: DeveloperLoad[]): DeveloperLoad[] {
     if (developers.length <= 10) return developers;
@@ -617,14 +568,6 @@ export class AssignmentCompare implements OnInit {
       .slice(0, 5);
   }
 
-  private getBalanceScore(workloads: WorkloadBar[]): number {
-    if (!workloads.length) return 0;
-    const hours = workloads.map((item) => item.projectedHours);
-    const average = hours.reduce((sum, value) => sum + value, 0) / hours.length;
-    const variance = hours.reduce((sum, value) => sum + Math.abs(value - average), 0) / hours.length;
-    return this.clamp(Math.round(100 - variance * 2.4), 0, 100);
-  }
-
   private getWorkloadStatusClass(percent: number): 'low' | 'medium' | 'high' | 'danger' {
     if (percent >= 95) return 'danger';
     if (percent >= 78) return 'high';
@@ -633,77 +576,19 @@ export class AssignmentCompare implements OnInit {
   }
 
   private getWorkloadStatusLabel(percent: number): string {
-    if (percent >= 95) return 'Quá tải';
+    if (percent >= 95) return 'Qua tai';
     if (percent >= 78) return 'Cao';
-    if (percent >= 55) return 'Ổn định';
-    return 'Còn rảnh';
-  }
-
-  private getBaseRiskByLoad(hours: number): number {
-    if (hours >= 55) return 55;
-    if (hours >= 45) return 38;
-    return 24;
-  }
-
-  private buildAiAssignments(): AiAssignment[] {
-    const rankedDevelopers = [...this.developerLoads].sort((a, b) => {
-      const scoreA = a.currentHours + a.currentRisk * 0.6 + a.currentTasks * 4;
-      const scoreB = b.currentHours + b.currentRisk * 0.6 + b.currentTasks * 4;
-      return scoreA - scoreB;
-    });
-
-    if (!rankedDevelopers.length) return [];
-
-    const sourceTasks = [...this.getProjectTasks()]
-      .sort((a, b) => (b.riskScore ?? 0) - (a.riskScore ?? 0))
-      .slice(0, this.newTaskCount);
-
-    return Array.from({ length: this.newTaskCount }, (_, index) => {
-      const developer = rankedDevelopers[index % rankedDevelopers.length];
-      const workloadAfter = developer.currentHours + this.hoursPerTask;
-      const riskAfterAssign = this.clamp(
-        Math.round(developer.currentRisk * 0.55 + (workloadAfter / this.sprintMaxHours) * 22 + this.urgentPercent * 0.12),
-        12,
-        65
-      );
-      const confidence = this.clamp(100 - riskAfterAssign + Math.round((this.sprintMaxHours - developer.currentHours) * 0.35), 62, 96);
-      const sourceTask = sourceTasks[index];
-      const taskName = sourceTask?.name || `Task mới ${index + 1}`;
-      const isUrgent = index < Math.ceil((this.newTaskCount * this.urgentPercent) / 100);
-
-      return {
-        taskName,
-        developer: developer.name,
-        developerRole: developer.role,
-        estimatedHours: this.hoursPerTask,
-        workloadBefore: developer.currentHours,
-        workloadAfter,
-        riskAfterAssign,
-        confidence,
-        reason: isUrgent
-          ? 'Task ưu tiên cao, AI chọn nhân sự còn sức chứa sprint và có rủi ro hiện tại thấp.'
-          : 'AI phân bổ để cân bằng workload, tránh dồn việc vào một lập trình viên.',
-        factors: [
-          `Workload hiện tại: ${developer.currentHours}h/${this.sprintMaxHours}h sprint`,
-          `Rủi ro hiện tại của nhân sự: ${developer.currentRisk}%`,
-          `Sau khi nhận task: ${workloadAfter}h, vẫn trong ngưỡng quản lý`,
-          `Độ tin cậy đề xuất: ${confidence}%`,
-          `Mức khẩn cấp kịch bản: ${this.urgentPercent}%`,
-        ],
-      };
-    });
+    if (percent >= 55) return 'On dinh';
+    return 'Con ranh';
   }
 
   private refreshUi(): void {
-    // Đảm bảo toàn bộ dữ liệu trên trang So sánh AI render ngay sau khi state thay đổi.
-    // Một số phần đang cập nhật từ subscribe/setTimeout nên nếu không ép change detection,
-    // UI có thể chỉ hiện sau khi người dùng click qua lại control khác.
     this.cdr.markForCheck();
     window.setTimeout(() => {
       try {
         this.cdr.detectChanges();
       } catch {
-        // Bỏ qua nếu component đã bị destroy khi người dùng chuyển trang.
+        // Component may have been destroyed while a request was in flight.
       }
     }, 0);
   }

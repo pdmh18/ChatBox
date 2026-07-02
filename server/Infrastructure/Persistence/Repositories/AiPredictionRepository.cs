@@ -44,6 +44,56 @@ namespace Infrastructure.Persistence.Repositories
                 .FirstOrDefaultAsync(cancellationToken);
         }
 
+        public Task<bool> ProjectExistsAsync(
+            int projectId,
+            CancellationToken cancellationToken = default)
+        {
+            return _context.DuAns
+                .AsNoTracking()
+                .AnyAsync(x => x.MaDuAn == projectId, cancellationToken);
+        }
+
+        public Task<bool> SprintBelongsToProjectAsync(
+            int sprintId,
+            int projectId,
+            CancellationToken cancellationToken = default)
+        {
+            return _context.Sprints
+                .AsNoTracking()
+                .AnyAsync(x => x.MaSprint == sprintId && x.MaDuAn == projectId, cancellationToken);
+        }
+
+        public async Task<IReadOnlyList<AssignmentComparisonTaskDto>> GetAssignmentComparisonTasksAsync(
+            int projectId,
+            int? sprintId,
+            CancellationToken cancellationToken = default)
+        {
+            var query = _context.CongViecs
+                .AsNoTracking()
+                .Where(x =>
+                    x.MaDuAn == projectId &&
+                    x.TrangThai != StatusCanceled);
+
+            if (sprintId.HasValue)
+            {
+                query = query.Where(x => x.MaSprint == sprintId.Value);
+            }
+
+            return await query
+                .Select(x => new AssignmentComparisonTaskDto
+                {
+                    MaCongViec = x.MaCongViec,
+                    NgayBatDau = x.NgayBatDau,
+                    HanChot = x.HanChot,
+                    TrangThai = x.TrangThai,
+                    DoUuTien = x.DoUuTien,
+                    TienDo = x.TienDo,
+                    SoGioUocTinh = x.SoGioUocTinh,
+                    MaNguoiPhuTrach = x.MaNguoiPhuTrach
+                })
+                .ToListAsync(cancellationToken);
+        }
+
         public async Task<AiUserDataDto?> GetUserDataAsync(
             int userId,
             int projectId,

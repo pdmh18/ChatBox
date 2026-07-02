@@ -30,13 +30,13 @@
     <label class="slider-control">
       <span>Số task mới</span>
       <strong>{{ newTaskCount }} task</strong>
-      <input type="range" min="1" max="12" step="1" [(ngModel)]="newTaskCount" (ngModelChange)="onScenarioChanged()" />
+      <input type="range" min="1" max="100" step="1" [(ngModel)]="newTaskCount" (ngModelChange)="onScenarioChanged()" />
     </label>
 
     <label class="slider-control">
       <span>Số giờ / task</span>
       <strong>{{ hoursPerTask }}h</strong>
-      <input type="range" min="4" max="16" step="1" [(ngModel)]="hoursPerTask" (ngModelChange)="onScenarioChanged()" />
+      <input type="range" min="1" max="200" step="1" [(ngModel)]="hoursPerTask" (ngModelChange)="onScenarioChanged()" />
     </label>
 
     <label class="slider-control">
@@ -57,7 +57,7 @@
     </div>
     <div>
       <span>Tổng giờ mới</span>
-      <strong>{{ newTaskCount * hoursPerTask }}h</strong>
+      <strong>{{ totalNewHours }}h</strong>
     </div>
     <div>
       <span>Giảm rủi ro</span>
@@ -116,6 +116,12 @@
             <span>Cân bằng tải</span>
             <strong>{{ result.balanceScore }}%</strong>
           </div>
+          @if (result.averageMatchScore !== undefined) {
+            <div>
+              <span>Điểm match TB</span>
+              <strong>{{ result.averageMatchScore }}%</strong>
+            </div>
+          }
         </div>
       </article>
     } @empty {
@@ -246,7 +252,7 @@
       </div>
 
       @if (isAiSuggestionLoading) {
-        <div class="loading-inline">Đang gọi API AI song song và hiển thị từng kết quả...</div>
+        <div class="loading-inline">Đang gọi API so sánh phân công từ backend...</div>
       }
 
       <div class="assignment-list">
@@ -255,7 +261,7 @@
             <div>
               <strong>{{ assignment.taskName }}</strong>
               <p>{{ assignment.reason }}</p>
-              <small>Risk sau phân công: {{ assignment.riskAfterAssign }}% · Điểm phù hợp AI: {{ assignment.confidence }}%</small>
+              <small>Điểm phù hợp AI: {{ assignment.confidence }}% · Mức phù hợp: {{ assignment.matchLevel }}</small>
             </div>
             <div class="assignment-action">
               <span>{{ assignment.developer }} · {{ assignment.estimatedHours }}h</span>
@@ -287,8 +293,8 @@
             <strong>{{ selectedAssignment.workloadAfter }}h</strong>
           </div>
           <div>
-            <span>Risk sau giao</span>
-            <strong>{{ selectedAssignment.riskAfterAssign }}%</strong>
+            <span>Mức phù hợp</span>
+            <strong>{{ selectedAssignment.matchLevel }}</strong>
           </div>
           <div>
             <span>Điểm phù hợp AI</span>

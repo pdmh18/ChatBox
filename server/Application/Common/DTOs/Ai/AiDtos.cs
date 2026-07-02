@@ -156,4 +156,85 @@ namespace Application.Common.DTOs.Ai
         public int SoTaskBiAnhHuongPhiaSau { get; set; }
         public double BottleneckScore { get; set; }
     }
+
+    public class AssignmentComparisonRequestDto
+    {
+        public int ProjectId { get; set; }
+        public int? SprintId { get; set; }
+        public int NewTaskCount { get; set; }
+        public decimal HoursPerTask { get; set; }
+        public decimal UrgentPercent { get; set; }
+    }
+
+    public class AssignmentComparisonResultDto
+    {
+        public int ProjectId { get; set; }
+        public int? SprintId { get; set; }
+        public int ExistingTaskCount { get; set; }
+        public decimal ExistingEstimatedHours { get; set; }
+        public int ExistingAverageRiskPercent { get; set; }
+        public int NewTaskCount { get; set; }
+        public decimal HoursPerTask { get; set; }
+        public decimal UrgentPercent { get; set; }
+        public decimal TotalNewHours { get; set; }
+        public AssignmentComparisonScenarioDto Traditional { get; set; } = new();
+        public AssignmentComparisonScenarioDto AiOptimized { get; set; } = new();
+        public int RiskReductionPercent { get; set; }
+        public int DelayDaysReduced { get; set; }
+        public System.Collections.Generic.IReadOnlyList<AssignmentComparisonSuggestionDto> Suggestions { get; set; }
+            = Array.Empty<AssignmentComparisonSuggestionDto>();
+        public string CalculationNote { get; set; } = string.Empty;
+    }
+
+    public class AssignmentComparisonScenarioDto
+    {
+        public string Scenario { get; set; } = string.Empty;
+        public int RiskPercent { get; set; }
+        public int DelayDays { get; set; }
+        public decimal TotalAssignedHours { get; set; }
+        public decimal AverageWorkloadHours { get; set; }
+        public decimal MaxWorkloadPercent { get; set; }
+        public int BalanceScore { get; set; }
+        public decimal AverageMatchScore { get; set; }
+        public System.Collections.Generic.IReadOnlyList<AssignmentComparisonWorkloadDto> Workloads { get; set; }
+            = Array.Empty<AssignmentComparisonWorkloadDto>();
+    }
+
+    public class AssignmentComparisonWorkloadDto
+    {
+        public int UserId { get; set; }
+        public string FullName { get; set; } = string.Empty;
+        public decimal CurrentHours { get; set; }
+        public decimal AddedHours { get; set; }
+        public decimal ProjectedHours { get; set; }
+        public decimal CapacityHours { get; set; }
+        public decimal ProjectedLoadPercent { get; set; }
+    }
+
+    public class AssignmentComparisonSuggestionDto
+    {
+        public int SimulatedTaskIndex { get; set; }
+        public string SimulatedTaskName { get; set; } = string.Empty;
+        public int SuggestedUserId { get; set; }
+        public string SuggestedUserName { get; set; } = string.Empty;
+        public decimal EstimatedHours { get; set; }
+        public bool IsUrgent { get; set; }
+        public decimal MatchScore { get; set; }
+        public decimal WorkloadScore { get; set; }
+        public decimal ExperienceScore { get; set; }
+        public string MatchLevel { get; set; } = string.Empty;
+        public string Reason { get; set; } = string.Empty;
+    }
+
+    public class AssignmentComparisonTaskDto
+    {
+        public int MaCongViec { get; set; }
+        public DateOnly? NgayBatDau { get; set; }
+        public DateOnly? HanChot { get; set; }
+        public string? TrangThai { get; set; }
+        public string? DoUuTien { get; set; }
+        public int? TienDo { get; set; }
+        public decimal? SoGioUocTinh { get; set; }
+        public int? MaNguoiPhuTrach { get; set; }
+    }
 }

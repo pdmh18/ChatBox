@@ -11,6 +11,20 @@ namespace Application.Features.Ai
             int taskId,
             CancellationToken cancellationToken = default);
 
+        Task<bool> ProjectExistsAsync(
+            int projectId,
+            CancellationToken cancellationToken = default);
+
+        Task<bool> SprintBelongsToProjectAsync(
+            int sprintId,
+            int projectId,
+            CancellationToken cancellationToken = default);
+
+        Task<IReadOnlyList<AssignmentComparisonTaskDto>> GetAssignmentComparisonTasksAsync(
+            int projectId,
+            int? sprintId,
+            CancellationToken cancellationToken = default);
+
         Task<AiUserDataDto?> GetUserDataAsync(
             int userId,
             int projectId,

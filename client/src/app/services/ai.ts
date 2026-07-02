@@ -3,6 +3,8 @@ import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable, map, shareReplay } from 'rxjs';
 import { environment } from '../../environments/environment';
 import {
+  AssignmentComparisonRequest,
+  AssignmentComparisonResult,
   AssigneeSuggestion,
   Bottleneck,
   BottleneckResult,
@@ -31,6 +33,13 @@ export class AiService {
 
   getAssigneeSuggestionsApi(): Observable<AssigneeSuggestion[]> {
     return this.http.get<AssigneeSuggestion[]>(`${this.apiUrl}/assignee-suggestions`);
+  }
+
+  compareAssignment(payload: AssignmentComparisonRequest): Observable<AssignmentComparisonResult> {
+    return this.http.post<AssignmentComparisonResult>(
+      `${this.apiUrl}/assignment-comparison`,
+      payload
+    );
   }
 
   suggestAssignees(taskId: number): Observable<StaffMatchResult[]> {
